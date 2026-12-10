@@ -27,7 +27,7 @@ jobs:
           HTTP_PORT: '8080'
         run: |
           docker compose up -d
-          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/ -o /dev/null
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors --max-time 5 http://127.0.0.1:8080/ -o /dev/null
           npm test
 
       - name: Detener el contenedor de prueba
@@ -112,7 +112,7 @@ jobs:
       - name: Verificar la página desde Internet
         id: verify
         run: |
-          curl --fail --silent --show-error --retry 12 --retry-delay 3 --retry-connrefused --max-time 10 "http://$OCI_PUBLIC_IP/" |
+          curl --fail --silent --show-error --retry 12 --retry-delay 3 --retry-all-errors --max-time 10 "http://$OCI_PUBLIC_IP/" |
             grep -F '<title>Gimnasio GYM</title>'
 
       - name: Mostrar el resultado de la automatización
