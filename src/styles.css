@@ -1,0 +1,45 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #f5f5f0;
+  background: #151712;
+  line-height: 1.5;
+}
+
+body { margin: 0; }
+
+.shell {
+  display: grid;
+  align-content: center;
+  gap: 3rem;
+  width: min(65rem, calc(100% - 3rem));
+  min-height: 100vh;
+  margin: auto;
+  box-sizing: border-box;
+  padding-block: 3rem;
+}
+
+.brand { font-weight: 900; letter-spacing: .12em; }
+.brand span { color: #d3fa5a; }
+h1 { margin: 0; font-size: clamp(2.6rem, 8vw, 6rem); line-height: .98; }
+.intro { color: #d2d5c9; max-width: 35ch; font-size: 1.15rem; }
+.button {
+  display: inline-block;
+  margin-top: .5rem;
+  padding: .7rem 1rem;
+  border-radius: .4rem;
+  background: #d3fa5a;
+  color: #151712;
+  font-weight: 700;
+}
+
+.button:focus-visible { outline: 2px solid white; outline-offset: 4px; }
+.schedule { padding: 1.5rem; border: 1px solid #454a3a; border-radius: .75rem; }
+.schedule h2 { margin-top: 0; }
+.schedule dl { margin-bottom: 0; }
+.schedule dl div { display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; }
+.schedule dl div + div { margin-top: .75rem; }
+.schedule dd { margin: 0; color: #d3fa5a; }
+
+@media (min-width: 49rem) {
+  .shell { grid-template-columns: 1.25fr 1fr; align-items: center; }
+}

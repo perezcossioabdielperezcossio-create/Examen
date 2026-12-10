@@ -1,0 +1,139 @@
+name: Examen CI/CD
+
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Construir y probar con Docker Compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Construir la imagen
+        run: docker build --tag examen:local .
+
+      - name: Probar la página y el JavaScript compilado
+        env:
+          HTTP_PORT: '8080'
+        run: |
+          docker compose up -d
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/ -o /dev/null
+          npm test
+
+      - name: Detener el contenedor de prueba
+        if: always()
+        run: docker compose down
+
+  deploy:
+    name: Publicar en Docker Hub y desplegar en OCI
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: examen-oci
+      cancel-in-progress: false
+    env:
+      DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+      OCI_PUBLIC_IP: ${{ vars.OCI_PUBLIC_IP }}
+      OCI_SSH_USER: ${{ vars.OCI_SSH_USER || 'ubuntu' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Comprobar la configuración de producción
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+          OCI_SSH_KNOWN_HOSTS: ${{ secrets.OCI_SSH_KNOWN_HOSTS }}
+        run: |
+          for required in DOCKERHUB_USERNAME DOCKERHUB_TOKEN DOCKERHUB_IMAGE OCI_PUBLIC_IP OCI_SSH_KEY OCI_SSH_KNOWN_HOSTS; do
+            if [[ -z "${!required}" ]]; then
+              echo "::error::Falta configurar $required en el entorno production."
+              exit 1
+            fi
+          done
+          if [[ ! "$DOCKERHUB_IMAGE" =~ ^[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9._-]*$ || ! "$OCI_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+            echo "::error::Revisa DOCKERHUB_IMAGE y OCI_SSH_USER."
+            exit 1
+          fi
+          python3 -c 'import ipaddress, sys; sys.exit(not ipaddress.IPv4Address(sys.argv[1]).is_global)' "$OCI_PUBLIC_IP"
+
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publicar la imagen
+        id: image
+        run: |
+          image="$DOCKERHUB_IMAGE:$GITHUB_SHA"
+          docker build --tag "$image" .
+          docker push "$image"
+          echo "reference=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Actualizar la VM de OCI con Docker Compose
+        env:
+          IMAGE: ${{ steps.image.outputs.reference }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+          OCI_SSH_KNOWN_HOSTS: ${{ secrets.OCI_SSH_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/examen-ssh.XXXXXX")
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$OCI_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+          printf '%s\n' "$OCI_SSH_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+          ssh_options=(-i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o ConnectTimeout=15)
+          vm="$OCI_SSH_USER@$OCI_PUBLIC_IP"
+
+          ssh "${ssh_options[@]}" "$vm" 'mkdir -p examen'
+          scp "${ssh_options[@]}" compose.yml "$vm:examen/compose.yml"
+          ssh "${ssh_options[@]}" "$vm" "bash -s -- '$IMAGE'" <<'REMOTE'
+          set -euo pipefail
+          cd examen
+          export APP_IMAGE="$1"
+          docker compose pull web
+          docker compose up -d --no-build web
+          printf 'APP_IMAGE=%s\n' "$APP_IMAGE" > .env
+          REMOTE
+
+      - name: Verificar la página desde Internet
+        id: verify
+        run: |
+          curl --fail --silent --show-error --retry 12 --retry-delay 3 --retry-connrefused --max-time 10 "http://$OCI_PUBLIC_IP/" |
+            grep -F '<title>Gimnasio GYM</title>'
+
+      - name: Mostrar el resultado de la automatización
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          VERIFY_RESULT: ${{ steps.verify.outcome }}
+          IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          {
+            echo '## Despliegue en Oracle Cloud'
+            case "$RESULT" in
+              success) echo '- Resultado: exitoso' ;;
+              cancelled) echo '- Resultado: cancelado' ;;
+              *) echo '- Resultado: fallido' ;;
+            esac
+            printf -- '- IP pública: %s\n' "${OCI_PUBLIC_IP:-sin configurar}"
+            if [[ -n "$IMAGE" ]]; then
+              printf -- '- Imagen publicada: `%s`\n' "$IMAGE"
+            fi
+            if [[ "$VERIFY_RESULT" == success ]]; then
+              printf -- '- Página verificada: http://%s/\n' "$OCI_PUBLIC_IP"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
